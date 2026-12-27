@@ -323,7 +323,7 @@ impl OpSet {
         let mut succ_inc = 0;
         let mut last_pos = None;
         let mut expose = false;
-        let mut delete = false;
+        let mut deleted_top = false;
         for i in op_pos.iter().rev() {
             if last_pos == Some(i.pos) {
                 succ_inc += 1;
@@ -343,15 +343,15 @@ impl OpSet {
             if i.masked {
                 undo.push(SuccUndo::new(*i, None, None, None));
             } else if i.inc.is_none() {
-                delete = true;
                 let visible = self.cols.index.visible.get(i.pos);
                 let text = self.cols.index.text.values().get(i.pos);
                 let top = self.cols.index.top.values().get(i.pos);
+                deleted_top |= top == Some(true);
                 undo.push(SuccUndo::new(*i, visible, text, top));
                 self.cols.index.visible.splice(i.pos, 1, [false]);
                 self.cols.index.text.splice(i.pos, 1, [None::<u32>]);
                 self.cols.index.top.splice(i.pos, 1, [false]);
-            } else if delete && !expose {
+            } else if deleted_top && !expose && self.cols.index.visible.get(i.pos) == Some(true) {
                 expose = true;
                 let top = self.cols.index.top.values().get(i.pos);
                 undo.push(SuccUndo::new(*i, None, None, top));

@@ -1775,6 +1775,66 @@ fn save_restore_complex_transactional() {
     );
 }
 
+// #1847: put a plain value between two counters in op ID order.
+fn counter_conflict(mut doc: AutoCommit, obj: &ObjId, prop: Prop) -> AutoCommit {
+    let mut plain = doc.fork().with_actor(ActorId::from([3])).unwrap();
+    let mut winner = doc.fork().with_actor(ActorId::from([4])).unwrap();
+    doc.put(obj, prop.clone(), ScalarValue::counter(0)).unwrap();
+    plain.put(obj, prop.clone(), "x").unwrap();
+    winner.put(obj, prop, ScalarValue::counter(0)).unwrap();
+    doc.merge(&mut plain).unwrap();
+    doc.merge(&mut winner).unwrap();
+    doc
+}
+
+#[test]
+fn counter_conflict_increment_preserves_later_list_indexes() -> Result<(), AutomergeError> {
+    let mut doc = new_doc_with_actor(ActorId::from([2]));
+    let list = doc.put_object(ROOT, "list", ObjType::List)?;
+    for (i, value) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        doc.insert(&list, i, value)?;
+    }
+    let mut doc = counter_conflict(doc, &list, Prop::Seq(0));
+    doc.increment(&list, 0, 1)?;
+    doc.commit();
+    doc.delete(&list, 2)?;
+
+    // The local index can mask a delete targeting "b" instead of "c".
+    let loaded = AutoCommit::load(&doc.save())?;
+    assert_eq!(loaded.get(&list, 1)?.unwrap().0, Value::str("b"));
+    assert_eq!(loaded.get(&list, 2)?.unwrap().0, Value::str("d"));
+    Ok(())
+}
+
+#[test]
+fn counter_conflict_increment_keeps_map_key_unique() -> Result<(), AutomergeError> {
+    let doc = new_doc_with_actor(ActorId::from([2]));
+    let mut doc = counter_conflict(doc, &ROOT, "key".into());
+    doc.increment(ROOT, "key", 1)?;
+    assert_eq!(doc.keys(ROOT).collect::<Vec<_>>(), ["key"]);
+    Ok(())
+}
+
+#[test]
+fn counter_conflict_isolated_increment_skips_hidden_counter() -> Result<(), AutomergeError> {
+    let mut doc = new_doc_with_actor(ActorId::from([2]));
+    let mut plain = doc.fork().with_actor(ActorId::from([3]))?;
+    doc.put(ROOT, "key", ScalarValue::counter(0))?;
+    plain.put(ROOT, "key", "x")?;
+    let mut deleted = doc.fork();
+    deleted.delete(ROOT, "key")?;
+    doc.merge(&mut plain)?;
+    let heads = doc.get_heads();
+    doc.merge(&mut deleted)?;
+
+    // The counter is visible at heads, but not in the integrated document.
+    doc.isolate(&heads);
+    doc.increment(ROOT, "key", 1)?;
+    doc.integrate();
+    assert!(doc.get(ROOT, "key")?.is_none());
+    Ok(())
+}
+
 #[test]
 #[allow(deprecated)]
 fn list_counter_del() -> Result<(), automerge::AutomergeError> {
